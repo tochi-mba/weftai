@@ -5,9 +5,11 @@ import { afterAll, describe, expect, it } from "vitest";
 import { collection, createMemoryStore, createRegistry, defineOperation, z } from "weftai";
 import {
   createTestRuntime,
+  decide,
   formatSnapshot,
   loadFixture,
   stepById,
+  toBeWaiting,
   toHaveFailed,
   toHaveMatched,
   toHaveNotice,
@@ -121,5 +123,47 @@ describe("loadFixture", () => {
     writeFileSync(path, JSON.stringify({ items: [1, 2] }));
     expect(loadFixture<{ items: number[] }>(path).items).toEqual([1, 2]);
     expect(() => loadFixture(join(dir, "nope.json"))).toThrow();
+  });
+});
+
+describe("approvals", () => {
+  const Kept = collection("items", z.object({ id: z.string(), label: z.string() }), {
+    label: (item) => item.label,
+    key: (item) => item.id,
+  });
+  const keep = defineOperation({
+    name: "items.keep",
+    description: "Keep an item.",
+    effects: "write",
+    input: z.object({}),
+    output: Kept,
+    run: ({ ctx }: { ctx: { kept: number } }) => {
+      ctx.kept += 1;
+      return [{ id: "k", label: "Kept" }];
+    },
+  });
+
+  it("finds a waiting write and decides it as a person would", async () => {
+    const ctx = { kept: 0 };
+    const test = createTestRuntime(createRegistry({ operations: [keep] }), ctx, {
+      confirmWrites: true,
+    });
+    const result = await test.runSteps([{ id: "k", op: "items.keep" }]);
+    expect(toBeWaiting(result, "k").operation).toBe("items.keep");
+    const approved = await decide(test, result);
+    expect(approved.steps[0]?.status).toBe("ok");
+    expect(ctx.kept).toBe(1);
+    expect(() => toBeWaiting(approved, "k")).toThrow(
+      "Expected step 'k' to be waiting for approval, but it was 'ok'.",
+    );
+    await expect(decide(test, approved)).rejects.toThrow(
+      "Nothing in this result is waiting for approval.",
+    );
+    const declined = await decide(
+      test,
+      await test.runSteps([{ id: "j", op: "items.keep" }]),
+      "decline",
+    );
+    expect(declined.steps[0]?.skippedBecause).toBe("Declined by the person.");
   });
 });
