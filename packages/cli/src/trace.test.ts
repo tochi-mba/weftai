@@ -78,3 +78,31 @@ describe("sourceAliases", () => {
     expect(sourceAliases(published)).toEqual({});
   });
 });
+
+describe("a waiting plan", () => {
+  it("says waiting, not failed", () => {
+    const table = formatTrace({
+      version: 1,
+      ok: false,
+      durationMs: 4,
+      steps: [
+        {
+          id: "save",
+          operation: "parts.save",
+          status: "waiting",
+          dependencies: [],
+          input: {},
+          output: undefined,
+          notices: [],
+          error: undefined,
+          skippedBecause: undefined,
+          startedAt: 0,
+          durationMs: 0,
+        },
+      ],
+      issues: undefined,
+    });
+    expect(table.split("\n")[0]).toBe("waiting  4ms  1 step(s)");
+    expect(table).toContain("waiting");
+  });
+});
