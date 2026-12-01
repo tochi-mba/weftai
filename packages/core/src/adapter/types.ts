@@ -1,3 +1,4 @@
+import type { ApprovalRequest } from "../approval.js";
 import type { AnyOperation } from "../operation.js";
 import type { JsonSchema } from "../schema/json.js";
 
@@ -71,6 +72,8 @@ export interface BindToolSpec<Ctx> {
 export interface BoundHandleResult {
   readonly text: string;
   readonly ok: boolean;
+  /** Writes waiting for a person (ADR-0016); empty when none waits or the plan was invalid. */
+  readonly pending: readonly ApprovalRequest[];
 }
 
 export interface BoundTool {

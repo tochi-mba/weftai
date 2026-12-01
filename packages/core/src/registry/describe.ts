@@ -50,6 +50,8 @@ function describeEffect(operation: AnyOperation<never>): string {
   const qualities = [
     destructive ? "destructive" : undefined,
     idempotent ? "safe to repeat" : undefined,
+    // only a fixed "always" is known before the plan runs; a function decides per run
+    operation.approval === "always" ? "waits for the person to approve it" : undefined,
   ].filter((quality) => quality !== undefined);
   return qualities.length === 0
     ? "changes something"

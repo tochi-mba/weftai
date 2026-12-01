@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { ApprovalRule } from "./approval.js";
 import { DefinitionError } from "./errors.js";
 import { isValidOperationName, OPERATION_NAME_RULE } from "./ids.js";
 import type { Resolved } from "./schema/ref.js";
@@ -82,6 +83,17 @@ export interface OperationSpec<I extends z.ZodType, O extends ResultType, Ctx> {
   readonly present?: Presentation | undefined;
   /** What a host may assume before running it. Defaults follow `effects`; see `OperationAnnotations`. */
   readonly annotations?: OperationAnnotations | undefined;
+  /**
+   * Whether this write waits for a person before it runs (ADR-0016): `"always"`, `"never"`, or a
+   * function of the resolved input and context. Absent, the runtime's `confirmWrites` decides.
+   * Writes only.
+   */
+  readonly approval?: ApprovalRule<Ctx> | undefined;
+  /**
+   * What this write would do, for the person deciding: called with the resolved input instead of
+   * `run` when the step waits, and must change nothing. Writes only.
+   */
+  preview?(args: RunContext<I, Ctx>): unknown;
   run(args: RunContext<I, Ctx>): Promise<RunResult<O>> | RunResult<O>;
 }
 
@@ -100,6 +112,8 @@ export interface Operation<
   readonly examples: readonly OperationExample<I>[];
   readonly present: Presentation;
   readonly annotations: ResolvedAnnotations;
+  readonly approval: ApprovalRule<Ctx> | undefined;
+  readonly preview: ((args: RunContext<I, Ctx>) => unknown) | undefined;
   run(args: RunContext<I, Ctx>): Promise<RunResult<O>> | RunResult<O>;
 }
 
@@ -128,6 +142,7 @@ export function defineOperation<I extends z.ZodType, O extends ResultType, Ctx =
   }
   const effects = spec.effects ?? "read";
   const annotations = resolveAnnotations(spec.name, effects, spec.annotations);
+  checkApproval(spec.name, effects, spec.approval, spec.preview);
   const examples = spec.examples ?? [];
   examples.forEach((example, index) => {
     const parsed = spec.input.safeParse(example.input);
@@ -148,8 +163,36 @@ export function defineOperation<I extends z.ZodType, O extends ResultType, Ctx =
     examples,
     present: spec.present ?? "auto",
     annotations,
+    approval: spec.approval,
+    preview: spec.preview,
     run: spec.run,
   };
+}
+
+function checkApproval(name: string, effects: Effects, approval: unknown, preview: unknown): void {
+  if (
+    approval !== undefined &&
+    approval !== "always" &&
+    approval !== "never" &&
+    typeof approval !== "function"
+  ) {
+    throw new DefinitionError(
+      `Operation '${name}' approval must be 'always', 'never' or a function, not ${JSON.stringify(approval)}.`,
+    );
+  }
+  if (effects === "read" && approval !== undefined) {
+    throw new DefinitionError(
+      `Operation '${name}' is a read but declares approval; only a write waits for a person. Remove approval, or give it effects 'write'.`,
+    );
+  }
+  if (effects === "read" && preview !== undefined) {
+    throw new DefinitionError(
+      `Operation '${name}' is a read but declares preview; a preview describes a write before a person approves it. Remove preview.`,
+    );
+  }
+  if (preview !== undefined && typeof preview !== "function") {
+    throw new DefinitionError(`Operation '${name}' preview must be a function.`);
+  }
 }
 
 function resolveAnnotations(

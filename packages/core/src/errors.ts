@@ -20,7 +20,12 @@ export type IssueCode =
   | "ref.in_plain_field"
   | "rerun.unknown_plan"
   | "rerun.write_would_repeat"
-  | "rerun.not_kept";
+  | "rerun.not_kept"
+  | "approval.unknown"
+  | "approval.not_waiting"
+  | "approval.expired"
+  | "approval.invalid_decision"
+  | "approval.no_rerun";
 
 export interface PlanIssue {
   readonly code: IssueCode;
