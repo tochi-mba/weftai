@@ -66,7 +66,7 @@ Running record of decisions and ideas. Each idea carries a status so nothing is 
 | 1 | Property-based tests (fast-check) for parser round trips, path helpers and validator robustness | adopted | The validator must never throw on arbitrary JSON; parsers must round-trip. |
 | 2 | `explain` mode: return the dependency levels and per-step summaries without executing | planned | Cheap dry run for the CLI, debugging and a model self-check. |
 | 3 | Prompt-injection hardening in the formatter | adopted | Labels and properties come from user data and land in model-facing text. Control characters and newlines become spaces, whitespace collapses, values are capped at 120 characters, and every data line is indented, so a label cannot forge a step header like `components (parts): 0 matched`. |
-| 4 | Confirmation hook before `write` steps | planned | `beforeStep` can already veto; add a first-class `confirmWrites` option so human-in-the-loop is one flag. |
+| 4 | Confirmation hook before `write` steps | adopted | `confirmWrites` and an operation's `approval` make a write wait for a person: it ends `waiting` with a request in `pending`, and a rerun carrying `decisions` resumes the plan (ADR-0016). |
 | 5 | Deterministic ordering contract | planned | Operations declare `ordering: "stable" | "unspecified"`; for unspecified results the runtime sorts by label then key so ordinals cannot drift between calls. |
 | 6 | Token estimator plug-in | adopted | `createFormatter({ estimateTokens })` takes any tokenizer; the default is chars/4. Budgets stay in tokens. |
 | 7 | Tracing hooks shaped like OpenTelemetry spans | planned | No dependency; expose `onSpan(start, end, attributes)` so any exporter can attach. |

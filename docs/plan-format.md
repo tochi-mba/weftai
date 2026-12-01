@@ -59,6 +59,11 @@ in one reply. The codes are the `IssueCode` type:
 | `ref.ordinal_out_of_range` | A position is beyond the size of a result stored by an earlier call. Positions into a step of the same plan are checked when the referencing step runs. |
 | `rerun.unknown_plan` | No earlier plan in this session has a step with the `rerun` id. The hint suggests the nearest one, or says to send the whole plan. |
 | `rerun.write_would_repeat` | A write that succeeded last time would run again (a step it reads runs, or its stored result is gone). Naming it in `steps` runs it on purpose. |
+| `approval.unknown` | A decision names an approval request this plan never made. |
+| `approval.not_waiting` | A decision answers a step that is no longer waiting (it was already decided or ran). |
+| `approval.expired` | An approval arrived after the request's `expiresAt` (`approvalTtlMs`). Rerun without a decision to ask again. |
+| `approval.invalid_decision` | A decision is not `"approve"` or `"decline"`. |
+| `approval.no_rerun` | Decisions were sent with a new plan; only a rerun of the waiting plan can carry them. |
 | `rerun.not_kept` | The runtime keeps no earlier plans (`plans` is `null`), or the plan reached a check that cannot see them. |
 | `ref.in_plain_field` | A whole reference such as `$drone`, naming a step in the plan or a stored result, is written into a field that is not declared with `ref()`. It would reach the operation as the text `$drone`. Text that only looks like a reference (`$HOME`, `costs $5`) is passed as written. |
 
@@ -103,6 +108,33 @@ store's time to live and 50 plans per session). Pass `plans: null` to keep none.
 result carries `rerun: { of, ran, reused }`, each reused step has `reused` set, and the trace
 records it. A host that checks permissions before running calls `buildRerun(plan, registry, { plans, store, sessionId })`, which
 `runtime.execute` uses itself, to see exactly which steps will run.
+
+## Approvals: a write that waits for a person
+
+A write can wait for a person before it runs (ADR-0016). An operation declares `approval`:
+`"always"`, `"never"`, or a function of the step's resolved input and the context. Otherwise the
+runtime's `confirmWrites` decides: true for every write, or a function of the step. `execute` may
+pass its own `confirmWrites` for one call.
+
+A write that asks does not run. It ends `waiting`, carries an `approval` request (`id`, `stepId`,
+`operation`, the resolved input as plain JSON, `requestedAt`, and `note`, `preview` and
+`expiresAt` when they apply), and `execute` lists every request in `pending`. Steps that read it
+are skipped ("is waiting for approval"); writes written after it are held so writes keep their
+order; reads that do not depend on it run. The model reads `id: waiting for approval`, the step's
+note, and "Nothing in this step has happened yet; the person decides."
+
+The host keeps the plan (its `PlanStore`, or the memory one) and resumes it when the person
+answers, with the same rerun as above and the answers by request id:
+
+```
+{"rerun": "s", "steps": []}   with decisions: {"<request id>": "approve"}
+```
+
+An approved write runs once, with exactly the input the person saw; if that input changed, it asks
+again with a new request. A declined write is skipped ("Declined by the person.") and stays
+declined in later reruns unless the rerun changes the step. A write with no decision keeps
+waiting under the same request. Across processes, keep plans and results in stores that outlive
+the turn; with the plan store set to `null`, nothing can be resumed.
 
 ## Execution
 
