@@ -281,8 +281,9 @@ describe("approvals (ADR-0016)", () => {
     const slow = define({
       ...spec,
       name: "nodes.slow",
-      preview: async ({ input, notice }) => {
+      preview: async ({ input, notice, showFields }) => {
         notice("previewed");
+        showFields(["label"]); // a preview shows no fields of its own; this changes nothing
         return { label: input.label };
       },
     });
