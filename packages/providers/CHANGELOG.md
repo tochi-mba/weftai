@@ -1,5 +1,12 @@
 # @weftai/providers
 
+## 0.8.0
+
+### Patch Changes
+
+- Updated dependencies [32f6e2b]
+  - weftai@0.8.0
+
 ## 0.7.0
 
 ### Patch Changes
