@@ -65,7 +65,9 @@ export function createMcpServer<Ctx>(
     },
     async (input) => {
       const result = await bound.execute(input);
-      return { content: [{ type: "text" as const, text: result.text }], isError: !result.ok };
+      // a write waiting for the person is not a failure: the text says it waits
+      const failed = !result.ok && result.pending.length === 0;
+      return { content: [{ type: "text" as const, text: result.text }], isError: failed };
     },
   );
 

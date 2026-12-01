@@ -1,3 +1,4 @@
+import { WAITING_NOTE } from "../approval.js";
 import { formatIssues, type PlanIssue } from "../errors.js";
 import type { StepResult } from "../executor/types.js";
 import type { AnyOperation } from "../operation.js";
@@ -42,6 +43,14 @@ export function renderStep<Ctx>(
     return {
       header: `${step.id}: skipped`,
       lines: indent(step.skippedBecause ?? "Skipped."),
+      notices: [...step.notices],
+    };
+  }
+  if (step.status === "waiting") {
+    const asks = step.approval?.note ?? `'${step.operation}' waits for the person to approve it.`;
+    return {
+      header: `${step.id}: waiting for approval`,
+      lines: [...indent(asks), ...indent(WAITING_NOTE)],
       notices: [...step.notices],
     };
   }

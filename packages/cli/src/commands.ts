@@ -200,7 +200,8 @@ export function formatTrace(trace: Trace): string {
       notices
     );
   });
-  const ok = trace.ok ? "ok" : "failed";
+  const waiting = trace.steps.some((step) => step.status === "waiting");
+  const ok = trace.ok ? "ok" : waiting ? "waiting" : "failed";
   return [`${ok}  ${trace.durationMs}ms  ${trace.steps.length} step(s)`, header, ...rows].join(
     "\n",
   );

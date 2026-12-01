@@ -33,7 +33,7 @@ export function bindTool<Ctx>(
       if (onInvalid === "throw") {
         throw parsed.error;
       }
-      return { text, ok: false };
+      return { text, ok: false, pending: [] };
     }
     const result = await runtime.execute(parsed.data, {
       ctx: await resolveCtx(context.ctx),
@@ -41,7 +41,7 @@ export function bindTool<Ctx>(
       allowWrites,
       include: spec.include,
     });
-    return { text: result.text, ok: result.ok };
+    return { text: result.text, ok: result.ok, pending: result.pending };
   };
 
   return {

@@ -1,4 +1,16 @@
 import {
+  type ApprovalRequest,
+  type ConfirmWrites,
+  DECLINED,
+  type Decision,
+  expired,
+  heldReason,
+  needsApproval,
+  newRequest,
+  sameInput,
+  waitsReason,
+} from "../approval.js";
+import {
   LimitExceededError,
   RefResolutionError,
   StepExecutionError,
@@ -7,7 +19,7 @@ import {
 import type { Formatter } from "../format/formatter.js";
 import { createFormatter } from "../format/formatter.js";
 import type { Presentation, RunContext } from "../operation.js";
-import { buildRerun, createMemoryPlanStore } from "../plan/rerun.js";
+import { buildRerun, createMemoryPlanStore, type PlanRecord } from "../plan/rerun.js";
 import type { ValidatedPlan, ValidatedStep } from "../plan/validate.js";
 import { resolveRef } from "../results/resolve.js";
 import { createMemoryStore } from "../results/store.js";
@@ -74,6 +86,7 @@ export function createRuntime<Ctx>(options: RuntimeOptions<Ctx>): Runtime<Ctx> {
         sessionId,
         maxSteps: limits.maxSteps,
         allowWrites: executeOptions.allowWrites,
+        decisions: executeOptions.decisions,
       });
       if (!validation.ok) {
         return failedValidation(started, validation.issues, formatter, scoped, executeOptions.ctx);
@@ -86,6 +99,13 @@ export function createRuntime<Ctx>(options: RuntimeOptions<Ctx>): Runtime<Ctx> {
       const plan = mergeAbort([planBound.signal, failAbort.signal]);
       const results = new Map<string, StepResult>();
       const reused = new Set(validation.reused);
+      const gate: Gate<typeof executeOptions.ctx> = {
+        confirm: executeOptions.confirmWrites ?? options.confirmWrites,
+        ttl: options.approvalTtlMs,
+        requests: { ...validation.requests },
+        decided: { ...validation.decided },
+        held: undefined,
+      };
 
       try {
         for (const level of validation.plan.levels) {
@@ -105,14 +125,19 @@ export function createRuntime<Ctx>(options: RuntimeOptions<Ctx>): Runtime<Ctx> {
             // because it is still there.
             if (reused.has(step.id))
               return reusedResult(step, store.get(sessionId, step.id) as StoredResult);
-            const result = await runStep(step, {
+            const stepArgs: StepRunArgs<typeof executeOptions.ctx> = {
               ctx: executeOptions.ctx,
               sessionId,
               store,
               signal: plan.signal,
               stepTimeoutMs: limits.stepTimeoutMs,
               hooks,
-            });
+            };
+            if (step.operation.effects === "write") {
+              const stopped = await approvalGate(step, stepArgs, gate);
+              if (stopped !== undefined) return stopped;
+            }
+            const result = await runStep(step, stepArgs);
             if (result.status === "error" && failure === "abort" && !failAbort.signal.aborted) {
               // An error result always carries its message.
               failAbort.abort(
@@ -130,11 +155,15 @@ export function createRuntime<Ctx>(options: RuntimeOptions<Ctx>): Runtime<Ctx> {
       // Every step either produced a result or was marked skipped when the plan was cancelled.
       const steps = validation.plan.steps.map((step) => results.get(step.id) as StepResult);
       const ok = steps.every((step) => step.status === "ok");
-      plans?.set(sessionId, {
+      const pending = steps.flatMap((step) => (step.approval === undefined ? [] : [step.approval]));
+      const record: PlanRecord = {
         steps: validation.steps,
         outcome: Object.fromEntries(steps.map((step) => [step.id, step.status])),
         storedAt: Date.now(),
-      });
+        ...(Object.keys(gate.requests).length > 0 ? { approvals: gate.requests } : {}),
+        ...(Object.keys(gate.decided).length > 0 ? { decided: gate.decided } : {}),
+      };
+      plans?.set(sessionId, record);
       const durationMs = Date.now() - started;
       const text = formatter.format({
         steps,
@@ -150,6 +179,7 @@ export function createRuntime<Ctx>(options: RuntimeOptions<Ctx>): Runtime<Ctx> {
         issues: undefined,
         durationMs,
         trace: buildTrace({ ok, durationMs, steps, validated: validation.plan, issues: undefined }),
+        pending,
         rerun:
           validation.of === undefined
             ? undefined
@@ -179,6 +209,7 @@ function failedValidation<Ctx>(
     issues,
     durationMs,
     trace: buildTrace({ ok: false, durationMs, steps: [], validated: undefined, issues }),
+    pending: [],
   };
 }
 
@@ -419,8 +450,139 @@ function skipIfBlocked<Ctx>(
     if (dependency.status === "skipped") {
       return skippedResult(step, `Skipped because step '${id}' was skipped.`);
     }
+    if (dependency.status === "waiting") return skippedResult(step, waitsReason(id));
   }
   return undefined;
+}
+
+/**
+ * One execution's approval state: what asks, what was asked and decided, and the first write that
+ * is waiting, which holds every write after it.
+ */
+interface Gate<Ctx> {
+  readonly confirm: ConfirmWrites<Ctx> | undefined;
+  readonly ttl: number | undefined;
+  readonly requests: Record<string, ApprovalRequest>;
+  readonly decided: Record<string, Decision>;
+  held: string | undefined;
+}
+
+/**
+ * The result for a write that does not run now: held behind a waiting write, declined, or waiting
+ * for the person. `undefined` when it runs.
+ */
+async function approvalGate<Ctx>(
+  step: ValidatedStep<Ctx>,
+  args: StepRunArgs<Ctx>,
+  gate: Gate<Ctx>,
+): Promise<StepResult | undefined> {
+  if (gate.held !== undefined) return skippedResult(step, heldReason(gate.held));
+  const decision = gate.decided[step.id];
+  if (decision === "decline") return skippedResult(step, DECLINED);
+  let input: unknown;
+  try {
+    input = resolveInputs(step, args.store, args.sessionId);
+  } catch {
+    return undefined; // runStep reports the same failure, through the hooks
+  }
+  let request: ApprovalRequest | undefined = gate.requests[step.id];
+  const notices: string[] = [];
+  if (decision === "approve" && request !== undefined) {
+    if (sameInput(input, request.input)) return undefined;
+    notices.push("Its input changed since it was approved, so it asks again.");
+    delete gate.decided[step.id];
+    request = undefined;
+  } else if (!needsApproval(step, input, args.ctx, gate.confirm)) {
+    return undefined;
+  }
+  if (request === undefined || !sameInput(input, request.input) || expired(request)) {
+    const made = newRequest(step, input, Date.now(), gate.ttl);
+    const preview = await describePreview(step, args, input, notices);
+    request = preview === NO_PREVIEW ? made : { ...made, preview };
+  }
+  gate.requests[step.id] = request;
+  gate.held = step.id;
+  const result = waitingResult(step, request, notices);
+  if (args.hooks.onStepWaiting !== undefined) {
+    try {
+      await args.hooks.onStepWaiting({ step, ctx: args.ctx, signal: args.signal, result });
+    } catch {
+      // A hook failure must not stop the request reaching the person.
+    }
+  }
+  return result;
+}
+
+const NO_PREVIEW = Symbol("no preview");
+
+/**
+ * What the operation says this write would do, or `NO_PREVIEW`. A preview that fails leaves a
+ * notice and the request without one: the person can still decide.
+ */
+async function describePreview<Ctx>(
+  step: ValidatedStep<Ctx>,
+  args: StepRunArgs<Ctx>,
+  input: unknown,
+  notices: string[],
+): Promise<unknown> {
+  const describe = step.operation.preview;
+  if (describe === undefined) return NO_PREVIEW;
+  const bound = bindTimeout(args.signal, args.stepTimeoutMs, () =>
+    stepTimeoutError(step.id, args.stepTimeoutMs),
+  );
+  try {
+    const runContext: RunContext<(typeof step.operation)["input"], Ctx> = {
+      input: input as RunContext<(typeof step.operation)["input"], Ctx>["input"],
+      ctx: args.ctx,
+      signal: bound.signal,
+      step: { id: step.id, operation: step.operation.name },
+      notice: (message) => {
+        notices.push(message);
+      },
+      showFields: () => {},
+    };
+    return await Promise.race([
+      Promise.resolve(describe(runContext)),
+      whenAborted(bound.signal).then((reason) => {
+        throw wrapAbort(step, reason);
+      }),
+    ]);
+  } catch (error) {
+    notices.push(
+      `The preview could not be made: ${executionMessage(step.id, step.operation.name, error)}`,
+    );
+    return NO_PREVIEW;
+  } finally {
+    bound.dispose();
+  }
+}
+
+function waitingResult<Ctx>(
+  step: ValidatedStep<Ctx>,
+  request: ApprovalRequest,
+  notices: readonly string[],
+): StepResult {
+  return {
+    id: step.id,
+    operation: step.operation.name,
+    status: "waiting",
+    kind: undefined,
+    type: undefined,
+    count: undefined,
+    data: undefined,
+    items: undefined,
+    notices: Object.freeze([...notices]),
+    fields: undefined,
+    error: undefined,
+    skippedBecause: undefined,
+    durationMs: 0,
+    startedAt: request.requestedAt,
+    referenced: step.referenced,
+    present: inferredPresent(step),
+    replaced: false,
+    note: step.note,
+    approval: request,
+  };
 }
 
 function remainingSteps<Ctx>(

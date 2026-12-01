@@ -1,5 +1,12 @@
 export { z } from "zod";
-
+export type {
+  ApprovalCheck,
+  ApprovalMode,
+  ApprovalRequest,
+  ApprovalRule,
+  ConfirmWrites,
+  Decision,
+} from "./approval.js";
 export {
   type Answer,
   type AnswerKind,

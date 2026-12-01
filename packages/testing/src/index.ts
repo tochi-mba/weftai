@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  type ApprovalRequest,
   createRuntime,
+  type Decision,
   type ExecuteOptions,
   type ExecutionResult,
   type PlanStep,
@@ -85,6 +87,33 @@ export function toHaveFailed<Ctx>(
 }
 
 /** The model-facing string; use with Vitest snapshots. */
+/** The step's approval request; fails unless the step is waiting for the person. */
+export function toBeWaiting<Ctx>(result: ExecutionResult<Ctx>, id: string): ApprovalRequest {
+  const step = stepById(result, id);
+  if (step.status !== "waiting" || step.approval === undefined) {
+    throw new Error(
+      `Expected step '${id}' to be waiting for approval, but it was '${step.status}'.`,
+    );
+  }
+  return step.approval;
+}
+
+/**
+ * Answer every approval `result` is waiting for with `decision`, as a person would, by rerunning
+ * its plan in the same session.
+ */
+export async function decide<Ctx>(
+  runtime: TestRuntime<Ctx>,
+  result: ExecutionResult<Ctx>,
+  decision: Decision = "approve",
+  extra: Partial<ExecuteOptions<Ctx>> = {},
+): Promise<ExecutionResult<Ctx>> {
+  const [first] = result.pending;
+  if (first === undefined) throw new Error("Nothing in this result is waiting for approval.");
+  const decisions = Object.fromEntries(result.pending.map((request) => [request.id, decision]));
+  return runtime.execute({ rerun: first.stepId, steps: [] }, { ...extra, decisions });
+}
+
 export function formatSnapshot<Ctx>(result: ExecutionResult<Ctx>): string {
   return result.text;
 }

@@ -1,3 +1,4 @@
+import type { ApprovalRequest, ConfirmWrites, Decision } from "../approval.js";
 import type { PlanIssue } from "../errors.js";
 import type { Formatter } from "../format/formatter.js";
 import type { AnyOperation, Presentation } from "../operation.js";
@@ -16,7 +17,7 @@ export const DEFAULT_LIMITS = {
 export const TRACE_VERSION = 1 as const;
 
 export type FailurePolicy = "continue" | "abort";
-export type StepStatus = "ok" | "error" | "skipped";
+export type StepStatus = "ok" | "error" | "skipped" | "waiting";
 
 export interface RuntimeLimits {
   readonly maxSteps?: number | undefined;
@@ -35,6 +36,8 @@ export interface RuntimeHooks<Ctx> {
   beforeStep?(info: StepHookInfo<Ctx>): void | Promise<void>;
   afterStep?(info: StepHookInfo<Ctx> & { readonly result: StepResult }): void | Promise<void>;
   onStepError?(info: StepHookInfo<Ctx> & { readonly error: unknown }): void | Promise<void>;
+  /** Called when a write stops to wait for a person, with its `waiting` result. */
+  onStepWaiting?(info: StepHookInfo<Ctx> & { readonly result: StepResult }): void | Promise<void>;
 }
 
 export interface RuntimeOptions<Ctx> {
@@ -49,6 +52,13 @@ export interface RuntimeOptions<Ctx> {
    * Default: a memory plan store. `null` keeps none, and a rerun is refused.
    */
   readonly plans?: PlanStore | null | undefined;
+  /**
+   * Whether writes wait for a person (ADR-0016): `true` for every write, or a function of the
+   * step. An operation's own `approval` wins. Absent or `false`: no write asks.
+   */
+  readonly confirmWrites?: ConfirmWrites<Ctx> | undefined;
+  /** How long a request stays approvable; after it, approving is refused. Absent: no limit. */
+  readonly approvalTtlMs?: number | undefined;
 }
 
 export interface ExecuteOptions<Ctx> {
@@ -61,6 +71,10 @@ export interface ExecuteOptions<Ctx> {
    * the plan, exactly as if it were not registered, so a tool's scope is enforced, not just shown.
    */
   readonly include?: ((operation: AnyOperation<Ctx>) => boolean) | undefined;
+  /** This call's own `confirmWrites`, in place of the runtime's. */
+  readonly confirmWrites?: ConfirmWrites<Ctx> | undefined;
+  /** A person's answers, by `ApprovalRequest.id`, for a rerun of the plan that asked. */
+  readonly decisions?: Readonly<Record<string, Decision>> | undefined;
 }
 
 export interface StepResult {
@@ -86,6 +100,8 @@ export interface StepResult {
   readonly note?: string | undefined;
   /** True when a rerun kept this step's earlier result instead of running it. */
   readonly reused?: boolean | undefined;
+  /** For a `waiting` step: what the person is asked to approve. */
+  readonly approval?: ApprovalRequest | undefined;
 }
 
 export interface TraceInputRef {
@@ -141,6 +157,8 @@ export interface ExecutionResult<Ctx> {
         readonly reused: readonly string[];
       }
     | undefined;
+  /** Writes waiting for a person, in plan order; empty when none waits. */
+  readonly pending: readonly ApprovalRequest[];
 }
 
 export interface Runtime<Ctx> {
